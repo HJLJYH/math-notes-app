@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { Database, Note, FileRecord } from '../database'
 import { exportFile, MAX_FILE_BYTES } from '../fileTransfer'
+import AttachmentGallery from './AttachmentGallery'
+import AttachmentViewer from './AttachmentViewer'
 
 interface NoteEditorProps {
   note: Note
@@ -13,35 +15,6 @@ interface NoteEditorProps {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请检查可用存储空间后重试'
 
-function Preview({ file }: { file: FileRecord }) {
-  const [url, setUrl] = useState('')
-  const [text, setText] = useState('')
-  const [error, setError] = useState('')
-  const image = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name)
-  const plain = file.type.startsWith('text/') || /\.(txt|md|csv|json|tex)$/i.test(file.name)
-  useEffect(() => {
-    let active = true
-    let objectUrl = ''
-    if (image) { objectUrl = URL.createObjectURL(file.data); setUrl(objectUrl) }
-    if (plain) {
-      if (file.data.size > 1024 * 1024) setError('文本超过1 MB，请导出后阅读')
-      else {
-        const reader = new FileReader()
-        reader.onload = () => { if (active) setText(String(reader.result)) }
-        reader.onerror = () => { if (active) setError('文本读取失败，请导出后阅读') }
-        reader.readAsText(file.data)
-      }
-    }
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [file, image, plain])
-  return <div>
-    {image && url && <img src={url} alt={file.name} style={{ maxWidth: '100%', maxHeight: '60vh', objectFit: 'contain' }} />}
-    {plain && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '60vh', overflow: 'auto' }}>{text}</pre>}
-    {error && <p role="alert">{error}</p>}
-    {!image && !plain && <p>PDF及其他文件请点“其他应用打开”，选择已安装的阅读器；也可“导出/分享”保存副本。网页端将下载文件。附件仅保存在本机。</p>}
-  </div>
-}
-
 export default function NoteEditor({ note, categories, onSave, onDelete, onFileUpload, db, onBack }: NoteEditorProps) {
   const [title, setTitle] = useState(note.title || '')
   const [content, setContent] = useState(note.content || '')
@@ -51,7 +24,7 @@ export default function NoteEditor({ note, categories, onSave, onDelete, onFileU
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
-  const [preview, setPreview] = useState<number | null>(null)
+  const [viewer, setViewer] = useState<number | null>(null)
   const draft = () => ({ ...savedNote, title, content, category: category || note.category || categories[0] })
 
   useEffect(() => {
@@ -88,6 +61,9 @@ export default function NoteEditor({ note, categories, onSave, onDelete, onFileU
       }
     })
   }
+  async function openExternal(file: FileRecord) {
+    await run(async () => { await exportFile(file.data, file.name, true); setStatus('已请求打开附件，请在系统中选择阅读器。') })
+  }
   return <div style={{ background: 'white', borderRadius: 8, padding: 16 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
       <button className="btn" disabled={busy} onClick={onBack}>← 返回</button>
@@ -109,18 +85,20 @@ export default function NoteEditor({ note, categories, onSave, onDelete, onFileU
     </label>
     <p>单个附件最多25 MB；数据只保存在本机，容量取决于剩余存储空间。上传时自动保存正文。</p>
     {files.length > 0 && <section><h3>附件 ({files.length})</h3>
-      {files.map(file => <div key={file.id} style={{ borderBottom: '1px solid #ddd', padding: '12px 0', overflowWrap: 'anywhere' }}>
+      <div><button className="btn" disabled={busy} onClick={() => setViewer(0)}>预览全部</button></div>
+      <AttachmentGallery files={files} onOpen={setViewer} />
+      {files.map((file, position) => <div key={file.id} style={{ borderBottom: '1px solid #ddd', padding: '12px 0', overflowWrap: 'anywhere' }}>
         <strong>{file.name}</strong> ({(file.data.size / 1024 / 1024).toFixed(2)} MB)
         <div>
-          <button className="btn" disabled={busy} onClick={() => setPreview(preview === file.id ? null : file.id!)}>预览</button>
-          <button className="btn" disabled={busy} onClick={() => run(async () => { await exportFile(file.data, file.name, true); setStatus('已请求打开附件，请在系统中选择阅读器。') })}>其他应用打开</button>
+          <button className="btn" disabled={busy} onClick={() => setViewer(position)}>预览</button>
+          <button className="btn" disabled={busy} onClick={() => void openExternal(file)}>其他应用打开</button>
           <button className="btn" disabled={busy} onClick={() => run(async () => { await exportFile(file.data, file.name); setStatus('已完成导出操作；请在目标应用中确认保存。取消分享不会删除附件。') })}>导出/分享</button>
           <button className="btn btn-danger" disabled={busy} onClick={() => run(async () => {
-            if (db && confirm('确定要删除这个文件吗？')) { await db.deleteFile(file.id!); setFiles(await db.getFiles(savedNote.id!)) }
+            if (db && confirm('确定要删除这个文件吗？')) { await db.deleteFile(file.id!); setViewer(null); setFiles(await db.getFiles(savedNote.id!)) }
           })}>删除附件</button>
         </div>
-        {preview === file.id && <Preview file={file} />}
       </div>)}
     </section>}
+    {viewer !== null && files[viewer] && <AttachmentViewer files={files} index={viewer} onNavigate={setViewer} onClose={() => setViewer(null)} onOpenExternal={file => void openExternal(file)} />}
   </div>
 }

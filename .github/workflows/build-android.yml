@@ -44,6 +44,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           chmod 600 "$ANDROID_KEYSTORE_PATH"
           echo "ANDROID_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
       - name: Install npm dependencies
         run: npm ci
       - name: Test persistence, attachments and update validation
@@ -57,6 +58,9 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace --console=plain
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew testReleaseUnitTest --no-daemon --console=plain
       - name: Verify signature and prepare release
         run: |
           mkdir -p release-output
@@ -74,7 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "android-${ANDROID_VERSION_CODE}" release-output/* --target "$GITHUB_SHA" --title "数学笔记稳定版 1.1.0 (build ${ANDROID_VERSION_CODE})" --notes "Package: com.mathnotes.stable。独立稳定版，可与旧版同时安装，旧版数据不会自动迁移。不要卸载或清除旧版；旧版若无备份功能，请保留旧版继续查阅资料。附件持久化、图片与文本预览、原生导出、本地备份和应用内检查APK更新。下载后需系统确认安装，不是热更新。未来稳定版使用同一包名与持久签名覆盖升级。仅发布应用构建，不包含任何用户笔记或附件。"
+          gh release create "android-${ANDROID_VERSION_CODE}" release-output/* --target "$GITHUB_SHA" --title "数学笔记稳定版 ${ANDROID_VERSION_NAME} (build ${ANDROID_VERSION_CODE})" --notes "Package: com.mathnotes.stable。应用内更新：打开应用会自动检查新版本，点“立即更新”即可在应用内下载、校验并调起系统安装，需要你点“安装”确认（不是静默更新）。多附件预览：笔记里的全部图片以缩略图同时显示，全屏查看器可左右滑动切换所有附件，图片支持双指缩放。覆盖升级会保留笔记和附件；请不要卸载应用或清除应用数据。仅发布应用构建，不包含任何用户笔记或附件。"
       - name: Remove temporary signing key
         if: always()
         run: rm -f "$ANDROID_KEYSTORE_PATH"

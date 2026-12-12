@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Node's structuredClone cannot clone jsdom's Blob implementation. Preserve
 // immutable Blob bytes while cloning record containers for fake-indexeddb.
@@ -11,7 +11,7 @@ function cloneForIDB<T>(value: T): T {
   return originalClone(value)
 }
 vi.stubGlobal('structuredClone', cloneForIDB)
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import NoteEditor from './components/NoteEditor'
 import { Database, Note } from './database'
 import { exportFile, MAX_FILE_BYTES } from './fileTransfer'
@@ -121,5 +121,121 @@ describe('native export and backup', () => {
     expect(await db.getNotes()).toHaveLength(before.length * 2)
     for (const note of before) expect(await db.getNote(note.id!)).toEqual(note)
     await expect(importBackup(db, new File(['{}'], 'invalid.json'))).rejects.toThrow('备份格式')
+  })
+})
+
+describe('multi-attachment preview', () => {
+  beforeAll(() => {
+    // jsdom 25 ships no PointerEvent, although every real browser and Android WebView does.
+    class PointerEventPolyfill extends MouseEvent {
+      pointerId: number
+      constructor(type: string, init: PointerEventInit = {}) {
+        super(type, init)
+        this.pointerId = init.pointerId ?? 0
+      }
+    }
+    Object.assign(window, { PointerEvent: PointerEventPolyfill })
+  })
+  afterAll(() => { delete (window as any).PointerEvent })
+  beforeEach(() => {
+    // jsdom has no object URLs; the viewer only needs stable, distinct strings.
+    let nextUrl = 0
+    URL.createObjectURL = () => `blob:mock-${++nextUrl}`
+    URL.revokeObjectURL = () => {}
+  })
+  async function setupFiles() {
+    const db = await Database.getInstance()
+    const saved = await db.saveNote({ ...draft, title: '多附件预览' })
+    const files = [new File(['a'], 'a.png', { type: 'image/png' }), new File(['极限的定义'], 'notes.txt', { type: 'text/plain' }), new File(['b'], 'b.jpg', { type: 'image/jpeg' }), new File(['%PDF'], 'paper.pdf', { type: 'application/pdf' })]
+    for (const file of files) await db.saveFile(saved.id!, file)
+    render(<NoteEditor note={saved} categories={['分析']} db={db} onSave={vi.fn()} onDelete={vi.fn()} onBack={vi.fn()} onFileUpload={vi.fn()} />)
+    await screen.findByRole('heading', { name: '附件 (4)' })
+  }
+  const dialog = () => screen.getByRole('dialog', { name: '附件预览' })
+  type Step = [type: 'pointerDown' | 'pointerMove' | 'pointerUp', pointerId: number, clientX: number, clientY?: number]
+  const gesture = (element: Element, steps: Step[]) => {
+    for (const [type, pointerId, clientX, clientY = 100] of steps) {
+      if (type === 'pointerDown') fireEvent.pointerDown(element, { pointerId, clientX, clientY })
+      else if (type === 'pointerMove') fireEvent.pointerMove(element, { pointerId, clientX, clientY })
+      else fireEvent.pointerUp(element, { pointerId, clientX, clientY })
+    }
+  }
+  const arrow = (name: string) => fireEvent.click(within(dialog()).getByRole('button', { name }))
+
+  it('shows every image at once and opens the viewer on the tapped thumbnail', async () => {
+    await setupFiles()
+    const gallery = screen.getByLabelText('图片附件')
+    await waitFor(() => expect(gallery.querySelectorAll('img')).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: '预览 b.jpg' }))
+    expect(dialog().textContent).toContain('3 / 4')
+    expect(within(dialog()).getByText('b.jpg')).toBeTruthy()
+  })
+  it('previews all attachments in one viewer with arrows, keyboard and wrap-around', async () => {
+    native.isNative = true; native.write.mockResolvedValue({ uri: 'file:///cache/exports/paper.pdf' }); native.open.mockResolvedValue({})
+    await setupFiles()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    expect(dialog().textContent).toContain('1 / 4')
+    arrow('下一个')
+    expect(dialog().textContent).toContain('2 / 4')
+    await within(dialog()).findByText('极限的定义')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(dialog().textContent).toContain('3 / 4')
+    arrow('下一个')
+    expect(dialog().textContent).toContain('4 / 4')
+    fireEvent.click(within(dialog()).getByRole('button', { name: '其他应用打开' }))
+    await waitFor(() => expect(native.open).toHaveBeenCalledWith({ uri: 'file:///cache/exports/paper.pdf', mime: 'application/pdf' }))
+    // Last item wraps to the first; back arrows wrap the other way.
+    arrow('下一个')
+    expect(dialog().textContent).toContain('1 / 4')
+    arrow('上一个')
+    expect(dialog().textContent).toContain('4 / 4')
+    // Every attachment is reachable from the thumbnail strip too.
+    fireEvent.click(within(dialog()).getByRole('button', { name: '预览 notes.txt' }))
+    expect(dialog().textContent).toContain('2 / 4')
+  })
+  it('swipes between items and supports pinch and double-tap zoom', async () => {
+    await setupFiles()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    let stage = dialog().querySelector('.viewer-zoom')!
+    gesture(stage, [['pointerDown', 1, 220], ['pointerMove', 1, 140, 104], ['pointerUp', 1, 100, 104]])
+    expect(dialog().textContent).toContain('2 / 4')
+    // Text pages scroll vertically, so only a clearly horizontal swipe navigates.
+    let page = dialog().querySelector('.viewer-text')!
+    gesture(page, [['pointerDown', 1, 220], ['pointerUp', 1, 210, 260]])
+    expect(dialog().textContent).toContain('2 / 4')
+    gesture(page, [['pointerDown', 1, 220], ['pointerUp', 1, 100]])
+    expect(dialog().textContent).toContain('3 / 4')
+    stage = dialog().querySelector('.viewer-zoom')!
+    const img = stage.querySelector('img')!
+    gesture(stage, [['pointerDown', 1, 100], ['pointerDown', 2, 200], ['pointerMove', 2, 300], ['pointerUp', 2, 300], ['pointerUp', 1, 100]])
+    expect(img.style.transform).toContain('scale(2)')
+    // A swipe while zoomed pans instead of changing the item.
+    gesture(stage, [['pointerDown', 3, 100], ['pointerMove', 3, 10], ['pointerUp', 3, 10]])
+    expect(dialog().textContent).toContain('3 / 4')
+    // Pinching stays within 1x-6x.
+    gesture(stage, [['pointerDown', 4, 100], ['pointerDown', 5, 200], ['pointerMove', 5, 110]])
+    expect(img.style.transform).toContain('scale(1)')
+    gesture(stage, [['pointerUp', 5, 110], ['pointerUp', 4, 100]])
+    gesture(stage, [['pointerDown', 4, 100], ['pointerDown', 5, 200], ['pointerMove', 5, 2000]])
+    expect(img.style.transform).toContain('scale(6)')
+    gesture(stage, [['pointerUp', 5, 2000], ['pointerUp', 4, 100]])
+    const doubleTap = () => gesture(stage, [['pointerDown', 3, 50, 50], ['pointerUp', 3, 50, 50], ['pointerDown', 3, 50, 50], ['pointerUp', 3, 50, 50]])
+    doubleTap()
+    expect(img.style.transform).toContain('scale(1)')
+    doubleTap()
+    expect(img.style.transform).toContain('scale(2.5)')
+  })
+  it('closes with the close button or Escape and restores page scrolling', async () => {
+    await setupFiles()
+    expect(document.body.style.overflow).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    expect(document.body.style.overflow).toBe('hidden')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.body.style.overflow).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: '预览 a.png' }))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '关闭预览' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.body.style.overflow).toBe('')
   })
 })

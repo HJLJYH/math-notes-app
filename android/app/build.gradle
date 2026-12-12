@@ -9,7 +9,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode Integer.parseInt(System.getenv('ANDROID_VERSION_CODE') ?: '3')
-        versionName "1.1.0"
+        // CI passes package.json's version; keep the fallback in sync with it.
+        versionName System.getenv('ANDROID_VERSION_NAME') ?: '1.2.0'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

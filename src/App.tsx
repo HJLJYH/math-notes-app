@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { Database } from './database'
 import NoteEditor from './components/NoteEditor'
 import NoteList from './components/NoteList'
 import Categories from './components/Categories'
 import AppTools from './components/AppTools'
 import { clearExportCache } from './fileTransfer'
+import { Update, autoCheckUpdate } from './updates'
 
 const CATEGORIES = [
   '分析',
@@ -24,6 +26,8 @@ function App() {
   const [editingNote, setEditingNote] = useState<any>(null)
   const [revision, setRevision] = useState(0)
   const [initError, setInitError] = useState('')
+  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null)
+  const [postponedUpdate, setPostponedUpdate] = useState(0)
 
   useEffect(() => {
     const init = async () => {
@@ -32,6 +36,14 @@ function App() {
     }
     init().catch(e => setInitError(`本地数据库打开失败：${e.message}。请勿清除数据或卸载。`))
     void clearExportCache()
+  }, [])
+
+  useEffect(() => {
+    // Native app only: look once per launch for a newer release, quietly when offline.
+    if (!Capacitor.isNativePlatform()) return
+    let active = true
+    autoCheckUpdate().then(update => { if (active && update) setPendingUpdate(update) })
+    return () => { active = false }
   }, [])
 
   const handleCategoryChange = (cat: string) => {
@@ -74,12 +86,14 @@ function App() {
       }}>
         <h1 style={{ margin: 0, fontSize: '24px' }}>数学笔记</h1>
         <p style={{ margin: '8px 0 0', opacity: 0.9, fontSize: '14px' }}>
-          离线数学笔记 | 图片与文本预览 | 本机附件
+          离线数学笔记 | 附件多图预览 | 本机存储
         </p>
       </header>
 
       {initError && <p role="alert">{initError}</p>}
-      {!editingNote && <AppTools db={db} onRestore={() => setRevision(r => r + 1)} />}
+      {!editingNote && <AppTools db={db} onRestore={() => setRevision(r => r + 1)}
+        autoUpdate={pendingUpdate && postponedUpdate !== pendingUpdate.versionCode ? pendingUpdate : null}
+        onDismissAutoUpdate={() => setPostponedUpdate(pendingUpdate?.versionCode || 0)} />}
       {editingNote ? (
         <NoteEditor
           note={editingNote}
