@@ -18,6 +18,13 @@ interface NoteDBSchema extends DBSchema {
   };
 }
 
+/**
+ * Copies of the computer's notes and attachments are stored under the negative of their id there.
+ * The phone's own ids only ever count up from 1, so the two can never meet: a note written on the
+ * phone after a sync must not land on the id of a note that arrives with the next one.
+ */
+export const syncedId = (remoteId: number) => -remoteId
+
 export interface Note {
   id?: number;
   title: string;
@@ -25,6 +32,8 @@ export interface Note {
   category: string;
   created: number;
   updated: number;
+  /** Set on a read-only copy of a note from the computer: its id and revision there. */
+  synced?: { id: number; rev: string };
 }
 
 export interface FileRecord {
@@ -33,9 +42,13 @@ export interface FileRecord {
   name: string;
   type: string;
   data: Blob;
+  /** Set on an attachment of a synced note: its id and checksum on the computer. */
+  synced?: { id: number; sha256: string };
 }
 
 class Database {
+  /** Keeps everything in this browser or on this phone. */
+  readonly kind = 'local' as const;
   private static instance: Database | null = null;
   private static initializing: Promise<Database> | null = null;
   private db: IDBPDatabase<NoteDBSchema> | null = null;
@@ -134,12 +147,52 @@ class Database {
     const tx = this.db.transaction(['notes', 'files'], 'readwrite');
     const ids = new Map<number, number>();
     for (const note of notes) {
-      const { id, ...value } = note;
+      // Imported notes become ordinary local notes, even if the backup held synced copies.
+      const { id, synced: _synced, ...value } = note;
       ids.set(id!, await tx.objectStore('notes').add(value));
     }
     for (const file of files) {
-      const { id: _id, ...value } = file;
+      const { id: _id, synced: _synced, ...value } = file;
       await tx.objectStore('files').add({ ...value, noteId: ids.get(file.noteId)! });
+    }
+    await tx.done;
+  }
+
+  /** Notes that are copies from the paired computer. */
+  async getSyncedNotes(): Promise<Note[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    return (await this.db.getAll('notes')).filter(note => note.synced);
+  }
+
+  async getSyncedFile(remoteId: number): Promise<FileRecord | undefined> {
+    if (!this.db) throw new Error('Database not initialized');
+    return this.db.get('files', syncedId(remoteId));
+  }
+
+  async getSyncedFileIds(remoteNoteId: number): Promise<number[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    return this.db.getAllKeysFromIndex('files', 'by-note', syncedId(remoteNoteId));
+  }
+
+  /** Replaces the copy of one computer note; the caller names the attachments it no longer has. */
+  async applySynced(note: Note, files: FileRecord[], staleFileIds: number[]): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    const tx = this.db.transaction(['notes', 'files'], 'readwrite');
+    for (const id of staleFileIds) await tx.objectStore('files').delete(id);
+    for (const file of files) await tx.objectStore('files').put(file);
+    await tx.objectStore('notes').put(note);
+    await tx.done;
+  }
+
+  /** Forgets the copies of the given computer notes, attachments included. */
+  async removeSynced(remoteIds: number[]): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    const tx = this.db.transaction(['notes', 'files'], 'readwrite');
+    const files = tx.objectStore('files');
+    for (const remoteId of remoteIds) {
+      const id = syncedId(remoteId);
+      for (const key of await files.index('by-note').getAllKeys(id)) await files.delete(key);
+      await tx.objectStore('notes').delete(id);
     }
     await tx.done;
   }

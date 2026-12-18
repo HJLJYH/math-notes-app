@@ -306,6 +306,83 @@ body {
   display: block;
 }
 
+/* PDF 页面：先隐藏，画好后再显示 */
+.viewer-canvas {
+  background: #fff;
+  opacity: 1;
+  transform-origin: center;
+  pointer-events: none;
+}
+
+.viewer-canvas.is-hidden {
+  opacity: 0;
+}
+
+/* 加载提示与错误提示，盖在舞台上方 */
+.viewer-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: #ddd;
+  pointer-events: none;
+}
+
+.viewer-message.viewer-error {
+  pointer-events: auto;
+  background: #000;
+}
+
+.viewer-pages {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  background: #111;
+  flex-shrink: 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.viewer-pages input {
+  flex: 1;
+  min-width: 0;
+  accent-color: #4A90E2;
+}
+
+/* Word 文档：按屏幕宽度排版，上下滚动 */
+.viewer-docx {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  touch-action: pan-y;
+  background: #fff;
+  color: #213547;
+}
+
+.viewer-docx-body {
+  min-height: 100%;
+  overflow-wrap: break-word;
+}
+
+.viewer-docx-body img {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+/* 比屏幕宽的表格：保留列宽，可以左右滑动查看；其余表格照常显示 */
+.viewer-docx-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  touch-action: pan-x pan-y;
+}
+
 /* 表格样式 */
 table {
   width: 100%;
@@ -326,6 +403,74 @@ th {
 
 tr:hover {
   background: #f8f9fa;
+}
+
+/* 电脑同步 */
+.sync-box {
+  margin-top: 12px;
+  text-align: left;
+}
+
+.sync-box > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-body p {
+  margin: 8px 0;
+}
+
+.sync-input {
+  padding: 8px 10px;
+  border: 1px solid #b8c4d8;
+  border-radius: 6px;
+  font-size: 15px;
+  margin: 4px 6px 8px 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sync-input-code {
+  width: 9.5em;
+}
+
+.sync-address {
+  display: inline-block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.sync-code {
+  font-size: 26px;
+  letter-spacing: 6px;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+
+.sync-error {
+  color: #b00020;
+}
+
+/* 来自电脑同步的笔记 */
+.tag-computer {
+  font-size: 11px;
+  font-weight: 500;
+  color: #4A90E2;
+  border: 1px solid #4A90E2;
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.sync-banner {
+  background: #eef5ff;
+  border: 1px solid #4A90E2;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
 }
 
 /* 响应式 */

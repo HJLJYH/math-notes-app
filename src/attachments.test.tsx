@@ -1,16 +1,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-
-// Node's structuredClone cannot clone jsdom's Blob implementation. Preserve
-// immutable Blob bytes while cloning record containers for fake-indexeddb.
-const originalClone = globalThis.structuredClone
-function cloneForIDB<T>(value: T): T {
-  if (value instanceof Blob) return value.slice(0, value.size, value.type) as T
-  if (Array.isArray(value)) return value.map(cloneForIDB) as T
-  if (value && Object.getPrototypeOf(value) === Object.prototype) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneForIDB(item)])) as T
-  return originalClone(value)
-}
-vi.stubGlobal('structuredClone', cloneForIDB)
+// Keeping Blob bytes intact across fake-indexeddb is arranged for every test file in src/test-setup.ts.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import NoteEditor from './components/NoteEditor'
 import { Database, Note } from './database'
@@ -21,7 +11,36 @@ const native = vi.hoisted(() => ({ isNative: false, write: vi.fn(), share: vi.fn
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => native.isNative }, registerPlugin: () => ({ open: native.open }) }))
 vi.mock('@capacitor/filesystem', () => ({ Directory: { Cache: 'CACHE' }, Filesystem: { writeFile: native.write } }))
 vi.mock('@capacitor/share', () => ({ Share: { share: native.share } }))
+const preview = vi.hoisted(() => ({ openPdf: vi.fn(), renderAsync: vi.fn() }))
+// The real PDF.js and docx-preview need a browser canvas; the viewer tests drive them through these seams.
+vi.mock('./pdfjs', async importOriginal => ({ ...(await importOriginal<typeof import('./pdfjs')>()), openPdf: preview.openPdf }))
+vi.mock('docx-preview', () => ({ renderAsync: preview.renderAsync }))
 afterEach(() => { cleanup(); vi.restoreAllMocks(); native.isNative = false })
+// jsdom 25 ships no PointerEvent, object URLs or Blob.arrayBuffer, although every real browser and Android WebView has them.
+beforeAll(() => {
+  class PointerEventPolyfill extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 0
+    }
+  }
+  Object.assign(window, { PointerEvent: PointerEventPolyfill })
+  Blob.prototype.arrayBuffer = function (this: Blob) {
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as ArrayBuffer)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsArrayBuffer(this)
+    })
+  }
+})
+afterAll(() => { delete (window as any).PointerEvent; delete (Blob.prototype as { arrayBuffer?: unknown }).arrayBuffer })
+beforeEach(() => {
+  let nextUrl = 0
+  URL.createObjectURL = () => `blob:mock-${++nextUrl}`
+  URL.revokeObjectURL = () => {}
+})
 const draft: Note = { title: '上传草稿', content: '不能丢失的正文', category: '分析', created: 1, updated: 1 }
 const pick = (file: File) => fireEvent.change(screen.getByLabelText('添加附件'), { target: { files: [file] } })
 
@@ -125,28 +144,10 @@ describe('native export and backup', () => {
 })
 
 describe('multi-attachment preview', () => {
-  beforeAll(() => {
-    // jsdom 25 ships no PointerEvent, although every real browser and Android WebView does.
-    class PointerEventPolyfill extends MouseEvent {
-      pointerId: number
-      constructor(type: string, init: PointerEventInit = {}) {
-        super(type, init)
-        this.pointerId = init.pointerId ?? 0
-      }
-    }
-    Object.assign(window, { PointerEvent: PointerEventPolyfill })
-  })
-  afterAll(() => { delete (window as any).PointerEvent })
-  beforeEach(() => {
-    // jsdom has no object URLs; the viewer only needs stable, distinct strings.
-    let nextUrl = 0
-    URL.createObjectURL = () => `blob:mock-${++nextUrl}`
-    URL.revokeObjectURL = () => {}
-  })
   async function setupFiles() {
     const db = await Database.getInstance()
     const saved = await db.saveNote({ ...draft, title: '多附件预览' })
-    const files = [new File(['a'], 'a.png', { type: 'image/png' }), new File(['极限的定义'], 'notes.txt', { type: 'text/plain' }), new File(['b'], 'b.jpg', { type: 'image/jpeg' }), new File(['%PDF'], 'paper.pdf', { type: 'application/pdf' })]
+    const files = [new File(['a'], 'a.png', { type: 'image/png' }), new File(['极限的定义'], 'notes.txt', { type: 'text/plain' }), new File(['b'], 'b.jpg', { type: 'image/jpeg' }), new File(['doc'], 'paper.doc', { type: 'application/msword' })]
     for (const file of files) await db.saveFile(saved.id!, file)
     render(<NoteEditor note={saved} categories={['分析']} db={db} onSave={vi.fn()} onDelete={vi.fn()} onBack={vi.fn()} onFileUpload={vi.fn()} />)
     await screen.findByRole('heading', { name: '附件 (4)' })
@@ -171,7 +172,7 @@ describe('multi-attachment preview', () => {
     expect(within(dialog()).getByText('b.jpg')).toBeTruthy()
   })
   it('previews all attachments in one viewer with arrows, keyboard and wrap-around', async () => {
-    native.isNative = true; native.write.mockResolvedValue({ uri: 'file:///cache/exports/paper.pdf' }); native.open.mockResolvedValue({})
+    native.isNative = true; native.write.mockResolvedValue({ uri: 'file:///cache/exports/paper.doc' }); native.open.mockResolvedValue({})
     await setupFiles()
     fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
     expect(dialog().textContent).toContain('1 / 4')
@@ -183,7 +184,7 @@ describe('multi-attachment preview', () => {
     arrow('下一个')
     expect(dialog().textContent).toContain('4 / 4')
     fireEvent.click(within(dialog()).getByRole('button', { name: '其他应用打开' }))
-    await waitFor(() => expect(native.open).toHaveBeenCalledWith({ uri: 'file:///cache/exports/paper.pdf', mime: 'application/pdf' }))
+    await waitFor(() => expect(native.open).toHaveBeenCalledWith({ uri: 'file:///cache/exports/paper.doc', mime: 'application/msword' }))
     // Last item wraps to the first; back arrows wrap the other way.
     arrow('下一个')
     expect(dialog().textContent).toContain('1 / 4')
@@ -237,5 +238,172 @@ describe('multi-attachment preview', () => {
     fireEvent.click(within(dialog()).getByRole('button', { name: '关闭预览' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.body.style.overflow).toBe('')
+  })
+})
+
+describe('PDF and Word preview', () => {
+  const renders: number[] = []
+  const fakePdf = (pages: number) => ({
+    numPages: pages,
+    getPage: vi.fn(async (_number: number) => ({
+      getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+      render: vi.fn(({ viewport }: { viewport: { scale: number } }) => {
+        renders.push(viewport.scale)
+        return { promise: Promise.resolve(), cancel: vi.fn() }
+      }),
+    })),
+    destroy: vi.fn(),
+  })
+  let pdf: ReturnType<typeof fakePdf>
+  beforeEach(() => {
+    renders.length = 0
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(640)
+    pdf = fakePdf(3)
+    preview.openPdf.mockResolvedValue({ pdf, mode: 'worker' })
+  })
+  async function setupDocuments() {
+    const db = await Database.getInstance()
+    const saved = await db.saveNote({ ...draft, title: '文档预览' })
+    for (const file of [
+      new File(['pdf'], '教材.pdf', { type: 'application/pdf' }),
+      new File(['docx'], '笔记.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }),
+      new File(['doc'], '旧稿.doc', { type: 'application/msword' }),
+    ]) await db.saveFile(saved.id!, file)
+    render(<NoteEditor note={saved} categories={['分析']} db={db} onSave={vi.fn()} onDelete={vi.fn()} onBack={vi.fn()} onFileUpload={vi.fn()} />)
+    await screen.findByRole('heading', { name: '附件 (3)' })
+  }
+  const dialog = () => screen.getByRole('dialog', { name: '附件预览' })
+  const arrow = (name: string) => fireEvent.click(within(dialog()).getByRole('button', { name }))
+  const pages = () => dialog().querySelector('.viewer-pages')?.textContent || ''
+  const swipeLeft = (element: Element) => {
+    fireEvent.pointerDown(element, { pointerId: 1, clientX: 220, clientY: 300 })
+    fireEvent.pointerMove(element, { pointerId: 1, clientX: 160, clientY: 300 })
+    fireEvent.pointerUp(element, { pointerId: 1, clientX: 100, clientY: 300 })
+  }
+  const openPdfAndDraw = async () => {
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    await screen.findByText('第 1 / 3 页')
+    await waitFor(() => expect(dialog().querySelector('canvas')?.className).toBe('viewer-canvas'))
+    return dialog().querySelector('canvas') as HTMLCanvasElement
+  }
+
+  it('turns PDF pages with arrows, swipe, keyboard and the slider, then moves on to the next attachment', async () => {
+    await setupDocuments()
+    const canvas = await openPdfAndDraw()
+    expect(canvas.style.width).toBe('360px')
+    expect(pdf.destroy).not.toHaveBeenCalled()
+    arrow('下一个')
+    await screen.findByText('第 2 / 3 页')
+    arrow('下一个')
+    await screen.findByText('第 3 / 3 页')
+    // Past the last page the arrows move to the next attachment.
+    arrow('下一个')
+    await screen.findByText('正在打开 Word 文档…')
+    expect(dialog().textContent).toContain('2 / 3')
+    expect(pages()).toBe('')
+    expect(pdf.destroy).toHaveBeenCalled()
+    arrow('上一个')
+    await screen.findByText('第 1 / 3 页')
+    swipeLeft(dialog().querySelector('.viewer-zoom')!)
+    await screen.findByText('第 2 / 3 页')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await screen.findByText('第 3 / 3 页')
+    fireEvent.change(within(dialog()).getByRole('slider', { name: 'PDF 页码' }), { target: { value: '1' } })
+    await screen.findByText('第 1 / 3 页')
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    // Before the first page, going left wraps back to the previous attachment.
+    await screen.findByText('3 / 3')
+    expect(pages()).toBe('')
+  })
+  it('draws a page sharper once the reader has zoomed in', async () => {
+    await setupDocuments()
+    await openPdfAndDraw()
+    // 360px stage for a 600pt page at 1x device pixels: the first picture is at scale 0.6.
+    expect(renders).toHaveLength(1)
+    expect(renders[0]).toBeCloseTo(0.6)
+    const stage = dialog().querySelector('.viewer-zoom')!
+    fireEvent.pointerDown(stage, { pointerId: 1, clientX: 100, clientY: 300 })
+    fireEvent.pointerDown(stage, { pointerId: 2, clientX: 200, clientY: 300 })
+    fireEvent.pointerMove(stage, { pointerId: 2, clientX: 350, clientY: 300 })
+    fireEvent.pointerUp(stage, { pointerId: 2, clientX: 350, clientY: 300 })
+    fireEvent.pointerUp(stage, { pointerId: 1, clientX: 100, clientY: 300 })
+    await waitFor(() => expect(renders).toHaveLength(2))
+    expect(renders[1]).toBeCloseTo(1.8)
+    // Zooming back out keeps the sharper picture: no wasted extra render.
+    fireEvent.keyDown(window, { key: 'Escape' })
+  })
+  it('explains why a PDF cannot be opened and still offers another app or a retry', async () => {
+    preview.openPdf.mockRejectedValueOnce(Object.assign(new Error('encrypted'), { name: 'PasswordException' }))
+    await setupDocuments()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('打开密码')
+    expect(within(dialog()).getByRole('button', { name: '其他应用打开' })).toBeTruthy()
+    fireEvent.click(within(dialog()).getByRole('button', { name: '重试' }))
+    await screen.findByText('第 1 / 3 页')
+    expect(preview.openPdf).toHaveBeenCalledTimes(2)
+  })
+  it('flows a Word document to the screen width and removes anything that could run or navigate', async () => {
+    preview.renderAsync.mockImplementationOnce(async (_data, container) => {
+      container.innerHTML = '<section style="width: 595px; padding: 96px; min-height: 842px"><p>笔记正文</p>'
+        + '<math><mfrac><mi>a</mi><mi>b</mi></mfrac></math><a href="javascript:alert(1)">链接</a>'
+        + '<img src="data:image/png;base64,AA"><img src="http://evil.example/x.png"><iframe srcdoc="x"></iframe><script>alert(1)</script>'
+        + '<p onclick="alert(1)" style="color: red; background: url(http://evil.example/x.png)">样式</p></section>'
+    })
+    await setupDocuments()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '预览 笔记.docx' }))
+    await within(dialog()).findByText('笔记正文')
+    const section = dialog().querySelector('section') as HTMLElement
+    expect(section.style.width).toBe('auto')
+    expect(section.style.padding).toBe('12px')
+    expect(dialog().querySelector('math')).toBeTruthy()
+    expect(dialog().querySelector('a')?.hasAttribute('href')).toBe(false)
+    // A remote image loses its source instead of being fetched.
+    expect(Array.from(dialog().querySelectorAll('img'), image => image.getAttribute('src'))).toEqual(['data:image/png;base64,AA', null])
+    expect(dialog().querySelector('iframe, script')).toBeNull()
+    // The whole style went with it, not just the address, and no script-like attribute is left.
+    expect(within(dialog()).getByText('样式').getAttribute('style')).toBeNull()
+    expect(dialog().querySelector('[onclick]')).toBeNull()
+    // Horizontal swipes still move between attachments; vertical scrolling stays native.
+    swipeLeft(dialog().querySelector('.viewer-docx')!)
+    await screen.findByText(/旧版 \.doc 格式暂时无法在应用内预览/)
+  })
+  it('shrinks wide pictures and lets a wide table scroll sideways without changing attachments', async () => {
+    preview.renderAsync.mockImplementationOnce(async (_data, container) => {
+      container.innerHTML = '<section style="width: 595px"><article><p>宽内容</p>'
+        + '<p><span><div style="width: 396pt; height: 149pt; display: inline-block"><img src="data:image/png;base64,AA" style="width: 396pt; height: 149pt"></div></span></p>'
+        + '<table style="width: 367px"><tbody><tr><td>数据</td></tr></tbody></table></article></section>'
+    })
+    await setupDocuments()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '预览 笔记.docx' }))
+    await within(dialog()).findByText('宽内容')
+    // The block may now shrink below the width of its widest picture, so the picture fits the screen.
+    expect((dialog().querySelector('article') as HTMLElement).style.minWidth).toBe('0')
+    const frame = dialog().querySelector('img')!.parentElement as HTMLElement
+    expect(frame.style.maxWidth).toBe('100%')
+    expect(frame.style.height).toBe('auto')
+    const table = dialog().querySelector('table') as HTMLTableElement
+    const scroller = dialog().querySelector('.viewer-docx-scroll') as HTMLElement
+    expect(scroller.contains(table)).toBe(true)
+    expect(table.closest('article')).toBeTruthy()
+    // A table that does not fit scrolls sideways: a drag on it must not switch to another attachment.
+    Object.defineProperty(scroller, 'scrollWidth', { value: 500, configurable: true })
+    Object.defineProperty(scroller, 'clientWidth', { value: 300, configurable: true })
+    swipeLeft(table.querySelector('td')!)
+    expect(within(dialog()).getByText('宽内容')).toBeTruthy()
+    // Dragging on the text outside the table still moves on.
+    swipeLeft(dialog().querySelector('.viewer-docx')!)
+    await screen.findByText(/旧版 \.doc 格式暂时无法在应用内预览/)
+  })
+  it('says when a Word document cannot be rendered', async () => {
+    preview.renderAsync.mockRejectedValueOnce(new Error('corrupt archive'))
+    await setupDocuments()
+    fireEvent.click(screen.getByRole('button', { name: '预览全部' }))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '预览 笔记.docx' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('corrupt archive')
+    expect(within(dialog()).getByRole('button', { name: '其他应用打开' })).toBeTruthy()
   })
 })

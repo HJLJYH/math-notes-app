@@ -1,32 +1,12 @@
-const CACHE_NAME = 'math-notes-v1';
-const URLs_TO_CACHE = [
-  '/',
-  '/index.html',
-  '/assets/index-BgkrgB0J.css',
-  '/assets/index-CxxQ67V3.js'
-];
-
-self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(URLS_TO_CACHE))
-  );
-});
-
-self.addEventListener('fetch', event => {
-  event.respondWith(
-    caches.match(event.request)
-      .then(response => response || fetch(event.request))
-  );
-});
+// Early builds cached the app here, which kept showing the old version after an update.
+// The app now ships all of its own files, so this worker only removes what an earlier one left behind.
+self.addEventListener('install', event => self.skipWaiting());
 
 self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys().then(cacheNames => {
-      return Promise.all(
-        cacheNames.filter(cacheName => cacheName !== CACHE_NAME)
-          .map(cacheName => caches.delete(cacheName))
-      );
-    })
-  );
+  event.waitUntil((async () => {
+    for (const name of await caches.keys()) await caches.delete(name);
+    await self.registration.unregister();
+    const clients = await self.clients.matchAll({ type: 'window' });
+    for (const client of clients) client.navigate(client.url).catch(() => {});
+  })());
 });

@@ -5,3 +5,8 @@ release/
 *.keystore
 .env*
 android/local.properties
+.mimosa/
+
+# Generated from node_modules by scripts/copy-pdf-assets.cjs
+public/pdf.worker.min.js
+public/pdfjs/

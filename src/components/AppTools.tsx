@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { Database } from '../database'
+import type { NoteStore } from '../store'
 import { exportBackup, importBackup } from '../backup'
 import { DownloadProgress, checkUpdate, openUpdate, runInAppUpdate, supportsInAppUpdate, Update, UpdatePhase } from '../updates'
+
+import SyncPanel from './SyncPanel'
 
 const PHASE_TEXT: Record<UpdatePhase | 'opened', string> = {
   downloading: '正在下载新版本…',
@@ -52,7 +54,7 @@ function UpdateCard({ update, onDismiss }: { update: Update; onDismiss: () => vo
 }
 
 interface AppToolsProps {
-  db: Database | null
+  db: NoteStore | null
   onRestore: () => void
   /** Newer release found by the automatic check at launch, until the user postpones it. */
   autoUpdate: Update | null
@@ -89,6 +91,7 @@ export default function AppTools({ db, onRestore, autoUpdate, onDismissAutoUpdat
     {busy && <p role="status">正在处理，请稍候…</p>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert" style={{ color: '#b00020' }}>{error}</p>}
+    <SyncPanel store={db} onSynced={onRestore} />
     <small>这是独立的“数学笔记稳定版”，可与旧版同时安装，旧版笔记不会自动迁入。应用更新会覆盖安装，笔记和附件都保留；请不要卸载应用或清除应用数据。离线仍可使用全部本地笔记。完整备份附件总量限17 MB，大附件请单独导出。</small>
   </section>
 }

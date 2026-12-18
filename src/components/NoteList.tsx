@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react'
-import { Database, Note } from '../database'
+import { Note } from '../database'
+import type { NoteStore } from '../store'
 
 interface NoteListProps {
-  db: Database | null
+  db: NoteStore | null
   category: string
   categories: string[]
   onSelect: (note: Note) => void
@@ -42,7 +43,7 @@ const NoteList: React.FC<NoteListProps> = ({ db, category, categories, onSelect 
 
       {notes.map(note => (
         <div key={note.id} className="note-card" onClick={() => onSelect(note)}>
-          <h3 style={{ fontSize: '16px', marginBottom: '8px' }}>{note.title || '无标题'}</h3>
+          <h3 style={{ fontSize: '16px', marginBottom: '8px' }}>{note.title || '无标题'}{note.synced && <span className="tag-computer">电脑</span>}</h3>
           <p style={{ 
             fontSize: '13px', 
             color: '#666',

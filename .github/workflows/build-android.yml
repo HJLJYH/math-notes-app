@@ -27,6 +27,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Test the computer sync service
+        run: npm run test:server
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
@@ -47,7 +49,7 @@ jobs:
           echo "ANDROID_VERSION_NAME=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
       - name: Install npm dependencies
         run: npm ci
-      - name: Test persistence, attachments and update validation
+      - name: Test persistence, attachments, preview and sync
         run: npm test
       - name: Build web assets
         run: npm run build
@@ -78,7 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "android-${ANDROID_VERSION_CODE}" release-output/* --target "$GITHUB_SHA" --title "数学笔记稳定版 ${ANDROID_VERSION_NAME} (build ${ANDROID_VERSION_CODE})" --notes "Package: com.mathnotes.stable。应用内更新：打开应用会自动检查新版本，点“立即更新”即可在应用内下载、校验并调起系统安装，需要你点“安装”确认（不是静默更新）。多附件预览：笔记里的全部图片以缩略图同时显示，全屏查看器可左右滑动切换所有附件，图片支持双指缩放。覆盖升级会保留笔记和附件；请不要卸载应用或清除应用数据。仅发布应用构建，不包含任何用户笔记或附件。"
+          gh release create "android-${ANDROID_VERSION_CODE}" release-output/* --target "$GITHUB_SHA" --title "数学笔记稳定版 ${ANDROID_VERSION_NAME} (build ${ANDROID_VERSION_CODE})" --notes "Package: com.mathnotes.stable。应用内更新：打开应用会自动检查新版本，点“立即更新”即可在应用内下载、校验并调起系统安装，需要你点“安装”确认（不是静默更新）。PDF 预览：逐页阅读，左右滑动或用箭头、拖动条翻页，双指缩放后自动变清晰。Word 预览：.docx 的正文、公式、表格、图片按手机宽度排版，宽表格可左右滑动。电脑同步：电脑上运行“启动电脑版笔记”记笔记，手机和电脑连同一个网络后在“电脑同步”里填地址和配对码，即可把笔记和附件同步到手机离线查看（手机端只读）。覆盖升级会保留笔记和附件；请不要卸载应用或清除应用数据。仅发布应用构建，不包含任何用户笔记或附件。"
       - name: Remove temporary signing key
         if: always()
         run: rm -f "$ANDROID_KEYSTORE_PATH"

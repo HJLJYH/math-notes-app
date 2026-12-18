@@ -4,9 +4,57 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import App from './App'
 import NoteList from './components/NoteList'
 import NoteEditor from './components/NoteEditor'
-import { Database } from './database'
+import { Database, syncedId } from './database'
+// No sync service answers in tests: the app always opens its own database.
+
+// No sync service answers in tests: the app always opens its own database.
+vi.mock('./serverStore', () => ({ ServerStore: { connect: async () => null } }))
+vi.mock('./components/SyncPanel', () => ({ default: () => null }))
+
+describe('notes from the computer', () => {
+  it('are shown read-only with a tag, and one can be copied into an editable note with its attachments', async () => {
+    const db = await Database.getInstance()
+    await db.saveNote({ title: '手机上的笔记', content: '', category: '分析', created: 1, updated: Date.now() })
+    // What the sync client leaves behind after a sync.
+    await db.applySynced(
+      { id: syncedId(7), title: '电脑上的笔记', content: '来自电脑', category: '代数', created: 1, updated: 5, synced: { id: 7, rev: 'a'.repeat(64) } },
+      [{ id: syncedId(3), noteId: syncedId(7), name: '公式.txt', type: 'text/plain', data: new Blob(['x² + y²'], { type: 'text/plain' }), synced: { id: 3, sha256: 'b'.repeat(64) } }], [])
+    render(<App />)
+    fireEvent.click(await screen.findByRole('heading', { name: /^电脑上的笔记/ }))
+    expect((screen.getByPlaceholderText('笔记标题') as HTMLInputElement).readOnly).toBe(true)
+    expect((screen.getByPlaceholderText('输入笔记内容...支持Markdown') as HTMLTextAreaElement).value).toBe('来自电脑')
+    for (const name of ['保存', '删除', '删除附件']) expect(screen.queryByRole('button', { name })).toBeNull()
+    expect(screen.queryByLabelText('添加附件')).toBeNull()
+    expect(await screen.findByRole('button', { name: '预览' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '复制为本机笔记' }))
+    await screen.findByDisplayValue('电脑上的笔记（副本）')
+    expect((screen.getByPlaceholderText('笔记标题') as HTMLInputElement).readOnly).toBe(false)
+    expect(screen.getByRole('button', { name: '保存' })).toBeTruthy()
+    const copy = (await db.getNotes()).find(note => note.title === '电脑上的笔记（副本）')!
+    expect(copy.synced).toBeUndefined()
+    const files = await db.getFiles(copy.id!)
+    expect(files).toHaveLength(1)
+    expect(files[0].synced).toBeUndefined()
+    expect(await textOf(files[0].data)).toBe('x² + y²')
+    // The computer's copy and the phone's own notes are left as they were.
+    expect((await db.getSyncedNotes()).map(note => note.title)).toEqual(['电脑上的笔记'])
+    fireEvent.click(screen.getByRole('button', { name: '← 返回' }))
+    await screen.findByRole('heading', { name: '手机上的笔记' })
+    expect(screen.getByText('电脑')).toBeTruthy()
+    // Leave the shared database as the other tests expect it.
+    for (const note of await db.getNotes()) await db.deleteNote(note.id!)
+  })
+})
 
 afterEach(() => cleanup())
+/** jsdom's Blob has no text(); read it the way every browser can. */
+const textOf = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => resolve(String(reader.result))
+  reader.onerror = () => reject(reader.error)
+  reader.readAsText(blob)
+})
 
 describe('first-launch note creation', () => {
   it('keeps the create button visible but disabled while loading', () => {

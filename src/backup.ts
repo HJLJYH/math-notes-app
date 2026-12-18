@@ -1,7 +1,8 @@
-import { Database, Note, FileRecord } from './database'
+import { Note, FileRecord } from './database'
+import type { NoteStore } from './store'
 import { exportFile, readDataUrl, MAX_FILE_BYTES } from './fileTransfer'
 
-export async function exportBackup(db: Database) {
+export async function exportBackup(db: NoteStore) {
   const notes = await db.getNotes()
   const files: object[] = []
   let bytes = 0
@@ -12,7 +13,7 @@ export async function exportBackup(db: Database) {
   }
   await exportFile(new Blob([JSON.stringify({ format: 'math-notes-backup', version: 1, notes, files })], { type: 'application/json' }), `数学笔记备份-${new Date().toISOString().slice(0, 10)}.json`)
 }
-export async function importBackup(db: Database, file: File) {
+export async function importBackup(db: NoteStore, file: File) {
   if (file.size > MAX_FILE_BYTES) throw new Error('备份文件超过25 MB')
   const raw = JSON.parse(await new Promise<string>((resolve, reject) => {
     const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsText(file)
