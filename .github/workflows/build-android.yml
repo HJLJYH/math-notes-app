@@ -56,13 +56,9 @@ jobs:
       - name: Sync Capacitor
         run: npx --no-install cap sync android
       - name: Build signed release APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace --console=plain
+        run: bash scripts/ci-gradle.sh assembleRelease
       - name: Run Android unit tests
-        working-directory: android
-        run: ./gradlew testReleaseUnitTest --no-daemon --console=plain
+        run: bash scripts/ci-gradle.sh testReleaseUnitTest
       - name: Verify signature and prepare release
         run: |
           mkdir -p release-output
